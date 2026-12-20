@@ -240,9 +240,18 @@ class Attribution(unittest.TestCase):
 class AllowedForms(unittest.TestCase):
     """axioms.lean may only import, open, comment, and ask `#print axioms`."""
 
-    def test_template_file_accepted(self):
+    def test_repository_file_accepted(self):
+        # A study replaces the template's axioms.lean, so this compares with a plain reading of
+        # the same file rather than with the template's one name.
         with open(os.path.join(ROOT, "axioms.lean"), encoding="utf-8", newline="") as f:
-            self.assertEqual(parse_axioms_file(f.read()), ["Study.add_comm_example"])
+            source = f.read()
+        asked = [
+            line[len("#print axioms "):].strip()
+            for line in source.split("\n")
+            if line.startswith("#print axioms ")
+        ]
+        self.assertTrue(asked)
+        self.assertEqual(parse_axioms_file(source), asked)
 
     def test_legitimate_forms_accepted(self):
         cases = {
