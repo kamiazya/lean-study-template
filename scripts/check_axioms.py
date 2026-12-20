@@ -57,13 +57,23 @@ def requested_names(source: str) -> list[str]:
 
 
 def parse_output(output: str) -> dict[str, list[str]]:
-    """Map each theorem name in Lean's output to its axioms."""
+    """Map each theorem name in Lean's output to its axioms.
+
+    When a name has more than one answer (for example one printed by the file
+    itself), the axioms of all of them are kept, so a later line can add an
+    axiom but never hide one.
+    """
     result: dict[str, list[str]] = {}
+
+    def add(name: str, axioms: list[str]) -> None:
+        known = result.setdefault(name, [])
+        known.extend(a for a in axioms if a not in known)
+
     for match in _DEPENDS.finditer(output):
         items = [a.strip() for a in match.group(2).replace("\n", " ").split(",")]
-        result[match.group(1)] = [a for a in items if a]
+        add(match.group(1), [a for a in items if a])
     for match in _NONE.finditer(output):
-        result[match.group(1)] = []
+        add(match.group(1), [])
     return result
 
 

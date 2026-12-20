@@ -191,6 +191,18 @@ class Attribution(unittest.TestCase):
         self.assertEqual([(r.name, r.axioms, r.ok) for r in rows],
                          [("Study.a", [], True), ("Study.bad", ["sorryAx"], False)])
 
+    def test_second_answer_for_a_name_cannot_hide_sorry(self):
+        # A line printed by the file itself can look like an answer.
+        for out in (
+            "'Study.bad' depends on axioms: [sorryAx]\n'Study.bad' does not depend on any axioms\n",
+            "'Study.bad' does not depend on any axioms\n'Study.bad' depends on axioms: [sorryAx]\n",
+            "'Study.bad' depends on axioms: [sorryAx]\n'Study.bad' depends on axioms: [propext]\n",
+        ):
+            with self.subTest(out=out):
+                rows = check(["Study.bad"], parse_output(out), ALLOWED)
+                self.assertIn("sorryAx", rows[0].axioms)
+                self.assertFalse(rows[0].ok)
+
     def test_short_name_with_two_full_names_is_missing(self):
         out = (
             "'X.foo' does not depend on any axioms\n"
