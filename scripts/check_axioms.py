@@ -28,9 +28,11 @@ SORRY = "sorryAx"
 _REQUEST = re.compile(r"^[ \t]*#print[ \t]+axioms[ \t]+(\S+)", re.MULTILINE)
 # Lean wraps long lists, so the list may span several lines. Names may contain
 # `'` (for example `foo'`), so the name ends at the first `' depends` / `' does`.
+# The name never crosses a line break; otherwise a match could start at an
+# earlier `does not depend` line and swallow it into the next name.
 # A line may start with `FILE:LINE:COL: info: `.
 _PREFIX = r"^(?:\S+:\d+:\d+: info: )?"
-_DEPENDS = re.compile(_PREFIX + r"'(.+?)' depends on axioms:\s*\[(.*?)\]", re.DOTALL | re.MULTILINE)
+_DEPENDS = re.compile(_PREFIX + r"'([^\n]+?)' depends on axioms:\s*\[(.*?)\]", re.DOTALL | re.MULTILINE)
 _NONE = re.compile(_PREFIX + r"'(.+?)' does not depend on any axioms", re.MULTILINE)
 _LINE_COMMENT = re.compile(r"--[^\n]*")
 _BLOCK_COMMENT = re.compile(r"/-.*?-/", re.DOTALL)
@@ -55,22 +57,37 @@ def requested_names(source: str) -> list[str]:
 
 
 def parse_output(output: str) -> dict[str, list[str]]:
-    """Map each theorem name in Lean's output to its axioms."""
+    """Map each theorem name in Lean's output to its axioms.
+
+    When a name has more than one answer (for example one printed by the file
+    itself), the axioms of all of them are kept, so a later line can add an
+    axiom but never hide one.
+    """
     result: dict[str, list[str]] = {}
+
+    def add(name: str, axioms: list[str]) -> None:
+        known = result.setdefault(name, [])
+        known.extend(a for a in axioms if a not in known)
+
     for match in _DEPENDS.finditer(output):
         items = [a.strip() for a in match.group(2).replace("\n", " ").split(",")]
-        result[match.group(1)] = [a for a in items if a]
+        add(match.group(1), [a for a in items if a])
     for match in _NONE.finditer(output):
-        result[match.group(1)] = []
+        add(match.group(1), [])
     return result
 
 
 def _lookup(name: str, answers: dict[str, list[str]]) -> list[str] | None:
-    if name in answers:
-        return answers[name]
     # `#print axioms foo` inside an opened namespace prints the full name.
-    matches = [v for k, v in answers.items() if k.endswith("." + name)]
-    return matches[0] if len(matches) == 1 else None
+    suffixed = [v for k, v in answers.items() if k.endswith("." + name)]
+    if name not in answers:
+        return suffixed[0] if len(suffixed) == 1 else None
+    # An exact key does not hide an answer under a full name that ends in it:
+    # their axioms are judged together, so either one can only add axioms.
+    merged = list(answers[name])
+    for axioms in suffixed:
+        merged.extend(a for a in axioms if a not in merged)
+    return merged
 
 
 def check(names: list[str], answers: dict[str, list[str]], allowed: set[str]) -> list[Row]:
