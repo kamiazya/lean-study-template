@@ -78,11 +78,16 @@ def parse_output(output: str) -> dict[str, list[str]]:
 
 
 def _lookup(name: str, answers: dict[str, list[str]]) -> list[str] | None:
-    if name in answers:
-        return answers[name]
     # `#print axioms foo` inside an opened namespace prints the full name.
-    matches = [v for k, v in answers.items() if k.endswith("." + name)]
-    return matches[0] if len(matches) == 1 else None
+    suffixed = [v for k, v in answers.items() if k.endswith("." + name)]
+    if name not in answers:
+        return suffixed[0] if len(suffixed) == 1 else None
+    # An exact key does not hide an answer under a full name that ends in it:
+    # their axioms are judged together, so either one can only add axioms.
+    merged = list(answers[name])
+    for axioms in suffixed:
+        merged.extend(a for a in axioms if a not in merged)
+    return merged
 
 
 def check(names: list[str], answers: dict[str, list[str]], allowed: set[str]) -> list[Row]:

@@ -203,6 +203,17 @@ class Attribution(unittest.TestCase):
                 self.assertIn("sorryAx", rows[0].axioms)
                 self.assertFalse(rows[0].ok)
 
+    def test_exact_short_name_cannot_hide_the_full_name_answer(self):
+        # Under `open S`, Lean answers for `S.bad`; a line printed by the file
+        # itself supplies an exact key `bad`.
+        out = (
+            "'S.bad' depends on axioms: [sorryAx]\n"
+            "'bad' does not depend on any axioms\n"
+        )
+        rows = check(["bad"], parse_output(out), ALLOWED)
+        self.assertIn("sorryAx", rows[0].axioms)
+        self.assertFalse(rows[0].ok)
+
     def test_short_name_with_two_full_names_is_missing(self):
         out = (
             "'X.foo' does not depend on any axioms\n"
