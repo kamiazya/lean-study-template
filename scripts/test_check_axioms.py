@@ -7,7 +7,16 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check_axioms import check, evaluate, parse_output, requested_names  # noqa: E402
+from check_axioms import (  # noqa: E402
+    FormError,
+    check,
+    evaluate,
+    parse_axioms_file,
+    parse_output,
+    requested_names,
+)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -226,6 +235,158 @@ class Attribution(unittest.TestCase):
         out = "'X.foobar' does not depend on any axioms\n"
         rows = check(["bar"], parse_output(out), ALLOWED)
         self.assertIsNone(rows[0].axioms)
+
+
+class AllowedForms(unittest.TestCase):
+    """axioms.lean may only import, open, comment, and ask `#print axioms`."""
+
+    def test_template_file_accepted(self):
+        with open(os.path.join(ROOT, "axioms.lean"), encoding="utf-8", newline="") as f:
+            self.assertEqual(parse_axioms_file(f.read()), ["Study.add_comm_example"])
+
+    def test_legitimate_forms_accepted(self):
+        cases = {
+            "import Study\n#print axioms Study.a\n": ["Study.a"],
+            "import Study\nimport Study.Basic\n\n#print axioms Study.a\n": ["Study.a"],
+            "-- top\nimport Study -- the library\n#print axioms Study.a -- why\n": ["Study.a"],
+            "import Study\n  #print   axioms   Study.a   \n": ["Study.a"],
+            "import Study\n/- one\n   two -/\n#print axioms Study.a\n": ["Study.a"],
+            "import Study\n/- a /- nested -/ #print axioms Study.x -/\n#print axioms Study.a\n": ["Study.a"],
+            "import Study\n/-! Module doc.\n-/\n#print axioms Study.a\n": ["Study.a"],
+            "import Study\nopen Study\n#print axioms a\n": ["a"],
+            "import Study\n#print axioms Study.f'\n#print axioms Study.g?!\n": ["Study.f'", "Study.g?!"],
+            "import Study\n#print axioms Study.«odd name».x\n": ["Study.«odd name».x"],
+            "import Study\n#print axioms Study.α₁\n": ["Study.α₁"],
+            "import Study\n#print axioms Study.a": ["Study.a"],  # no final newline
+            "import Study\n-- comment with «, /-, -/ and a unicode\u00a0space\n": [],
+            "": [],
+        }
+        for source, names in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(parse_axioms_file(source), names)
+
+    def assertRejected(self, source, line, fragment):
+        with self.assertRaises(FormError) as ctx:
+            parse_axioms_file(source)
+        self.assertEqual(ctx.exception.line, line, str(ctx.exception))
+        self.assertIn(fragment, str(ctx.exception))
+
+    def test_other_commands_rejected(self):
+        for cmd in (
+            "#eval IO.println \"'Study.a' does not depend on any axioms\"",
+            "set_option pp.all true",
+            "macro \"x\" : term => `(1)",
+            "notation \"x\" => 1",
+            "syntax \"x\" : term",
+            "elab \"x\" : command => pure ()",
+            "open Study in",
+            "open Study in #print axioms a",
+            "open Study hiding a",
+            "open Study (a)",
+            "open Study Other",
+            "attribute [simp] Study.a",
+            "instance : Inhabited Nat := ⟨0⟩",
+            "theorem Study.a : True := trivial",
+            "namespace Study",
+            "#print Study.a",
+            "#check Study.a",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertRejected(f"import Study\n{cmd}\n#print axioms Study.a\n", 2, "not an allowed form")
+
+    def test_second_command_on_a_print_line_rejected(self):
+        for line in (
+            "#print axioms Study.a #eval 1",
+            "#print axioms Study.a #print axioms Study.b",
+            "#print axioms Study.a; #eval 1",
+            "#print axioms Study.a set_option pp.all true",
+            "#print axioms Study.a Study.b",
+            "#print axioms Study.a /-! doc -/",
+            "#print axioms Study.a.",
+            "#print axioms",
+            "#print axioms Study.a -/",
+            "#print axioms «x/-» #eval 1 -/»",
+        ):
+            with self.subTest(line=line):
+                self.assertRejected(f"import Study\n{line}\n", 2, "not an allowed form")
+
+    def test_comment_cannot_hide_a_command_that_lean_runs(self):
+        # Nested comments close where Lean closes them, so the tail is code.
+        self.assertRejected("import Study\n/- /- -/ -/ #eval 1\n#print axioms Study.a\n", 2, "#eval")
+        self.assertRejected("import Study\n/- a -/ #eval 1\n#print axioms Study.a\n", 2, "#eval")
+        self.assertRejected("import Study\n/-\n-/ #eval 1\n#print axioms Study.a\n", 3, "#eval")
+
+    def test_character_after_comment_opener_is_skipped_as_in_lean(self):
+        # Lean skips the character after `/-` unread, so `/-/-` opens one level,
+        # and the first `-/` closes it.
+        self.assertRejected(
+            '/-/- -/ #eval IO.println "x" -- -/\n#print axioms Nat.add_comm\n', 1, "#eval"
+        )
+        self.assertRejected("/-/-/ -/\n#print axioms Nat.add_comm\n", 1, "-/")
+        self.assertEqual(parse_axioms_file("/-/- -/\n#print axioms Nat.add_comm\n"), ["Nat.add_comm"])
+        self.assertEqual(
+            parse_axioms_file("/-\n/- -/ #eval 1 -- -/\n#print axioms Nat.add_comm\n"), ["Nat.add_comm"]
+        )
+        self.assertEqual(
+            parse_axioms_file("/-!/- -/ #eval 1 -/\n#print axioms Nat.add_comm\n"), ["Nat.add_comm"]
+        )
+        self.assertRejected("/--/\n#print axioms Nat.add_comm\n", 1, "/--")
+        self.assertRejected("#print axioms Nat.add_comm\n/-/", 2, "unterminated block comment")
+        self.assertRejected("#print axioms Nat.add_comm\n/-", 2, "unterminated block comment")
+
+    def test_latin_letters_in_names(self):
+        self.assertEqual(
+            parse_axioms_file("import Study.é\n#print axioms Study.café\n#print axioms Study.Ā\n"),
+            ["Study.café", "Study.Ā"],
+        )
+        for sign in ("×", "÷"):
+            with self.subTest(sign=sign):
+                self.assertRejected(f"#print axioms Study.a{sign}b\n", 1, "not an allowed form")
+
+    def test_main_rejects_before_running_lean(self):
+        import tempfile
+        from unittest import mock
+
+        import check_axioms
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "axioms.lean")
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write("import Study\n#eval 1\n#print axioms Study.a\n")
+            with mock.patch.object(
+                check_axioms.subprocess, "run", side_effect=AssertionError("Lean was run")
+            ) as run, mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+                self.assertEqual(check_axioms.main(["--file", path]), 1)
+            run.assert_not_called()
+
+    def test_unterminated_block_comment_rejected(self):
+        self.assertRejected("import Study\n#print axioms Study.a\n/- open\n", 3, "unterminated block comment")
+        self.assertRejected("import Study\n/- /- -/\n#print axioms Study.a\n", 2, "unterminated block comment")
+        self.assertRejected("import Study\n#print axioms «Study.a\n", 2, "unterminated `«`")
+
+    def test_declaration_doc_comment_rejected(self):
+        self.assertRejected("import Study\n/-- doc -/\n#print axioms Study.a\n", 2, "/--")
+
+    def test_import_after_a_command_rejected(self):
+        self.assertRejected("import Study\n#print axioms Study.a\nimport Other\n", 3, "`import` after a command")
+        self.assertRejected("/-! doc -/\nimport Study\n", 2, "`import` after a command")
+        self.assertRejected("import Study Other\n", 1, "not an allowed form")
+
+    def test_whitespace_other_than_space_and_newline_rejected(self):
+        self.assertRejected("import Study\r\n#print axioms Study.a\r\n", 1, "carriage return")
+        self.assertRejected("import Study\n#print\taxioms Study.a\n", 2, "tab")
+        self.assertRejected("import Study\n-- a\ttab in a comment\n", 2, "tab")
+        self.assertRejected("import Study\n#print\u00a0axioms Study.a\n", 2, "U+00A0")
+        self.assertRejected("import Study\n#print axioms\u3000Study.a\n", 2, "U+3000")
+        self.assertRejected("import Study\n#print axioms Study.a\u200b\n", 2, "not an allowed form")
+        self.assertRejected("\ufeffimport Study\n", 1, "not an allowed form")
+        self.assertRejected("import Study\n#print axioms Study.a\x00\n", 2, "control character")
+
+    def test_evaluate_fails_closed_with_the_line(self):
+        out = "'Study.a' does not depend on any axioms\n"
+        ok, report = evaluate("import Study\n#eval 1\n#print axioms Study.a\n", out, 0, ALLOWED)
+        self.assertFalse(ok)
+        self.assertIn("not in the allowed forms: line 2", report)
 
 
 if __name__ == "__main__":

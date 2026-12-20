@@ -20,11 +20,46 @@ reusable workflows from other repositories and no actions.
 3. Installs elan with `elan-init.sh` from the `v4.1.2` tag, checked by SHA-256, with no default toolchain,
    then installs the toolchain named in [`lean-toolchain`](lean-toolchain).
 4. Runs `lake build`.
-5. Runs `scripts/check_axioms.py` on `axioms.lean`. It fails if the file lists no theorem, Lean exits with an
+5. Runs `scripts/check_axioms.py` on `axioms.lean`. It fails if the file contains anything but the allowed
+   forms (below), lists no theorem, Lean exits with an
    error, a listed theorem has no answer, or a theorem depends on `sorryAx` or on an axiom outside
    `ALLOWED_AXIOMS` (`propext Classical.choice Quot.sound` by default).
 
 A fix to this CI does not reach studies already made from the template; copy it by hand if needed.
+
+## What `axioms.lean` may contain
+
+The check trusts Lean's answers only if the file does nothing but ask for them, so before Lean runs,
+`check_axioms.py` reads the file with a small grammar and fails, naming the line, on anything else.
+After comments are removed, each line is exactly one of:
+
+- a blank line;
+- `import NAME`, only before every other command;
+- `open NAME`, one namespace (no `in`, `hiding`, `renaming` or `(...)`);
+- `#print axioms NAME`;
+- a module doc comment `/-! ... -/`, alone on its lines.
+
+Comments are `-- ...` and `/- ... -/`; block comments may span lines and nest, as in Lean. `NAME` is a
+Lean identifier: dot-separated parts, each an ordinary Lean name part or `«...»` on one line. Only the
+space and LF separate tokens. A tab, a carriage return (CRLF files) and any other control character
+are rejected anywhere, comments included; any other Unicode space is rejected outside comments.
+
+Limits of this check:
+
+- It is a syntactic gate on one file. It does not make running arbitrary Lean safe: `lake build` and
+  every imported module still run their own elaboration code, which can define commands, macros or
+  output. The check trusts the Lean toolchain and the imported library.
+- Possible false positives (legitimate files rejected): a declaration doc comment `/-- -/` (Lean
+  rejects it here too), a command split over several lines, `import A B` or `open A B` on one line, a
+  `«...»` part containing `--` or `/-`, tabs or CRLF, and any command not listed above. A name written
+  with `«...»` that Lean prints without them (for example `«Study».a`) has no matching answer.
+- Possible false negatives (what can still go wrong): an imported module can change how
+  `#print axioms` parses or what it prints, and `open NAME` can activate scoped syntax, macros,
+  elaborators, notation and instances from that namespace that do the same for every later line; the
+  comment and identifier rules mirror Lean's scanner as read for this toolchain and may drift in a
+  later Lean. With the options `doc.verso` or `doc.verso.module` set (off by default; `set_option`
+  is rejected in the file, but a lakefile or command line could set them), the body of `/-! ... -/`
+  is read as Verso markup, which can run code; this check does not look for those options.
 
 ## Rules for studies
 
