@@ -28,9 +28,11 @@ SORRY = "sorryAx"
 _REQUEST = re.compile(r"^[ \t]*#print[ \t]+axioms[ \t]+(\S+)", re.MULTILINE)
 # Lean wraps long lists, so the list may span several lines. Names may contain
 # `'` (for example `foo'`), so the name ends at the first `' depends` / `' does`.
+# The name never crosses a line break; otherwise a match could start at an
+# earlier `does not depend` line and swallow it into the next name.
 # A line may start with `FILE:LINE:COL: info: `.
 _PREFIX = r"^(?:\S+:\d+:\d+: info: )?"
-_DEPENDS = re.compile(_PREFIX + r"'(.+?)' depends on axioms:\s*\[(.*?)\]", re.DOTALL | re.MULTILINE)
+_DEPENDS = re.compile(_PREFIX + r"'([^\n]+?)' depends on axioms:\s*\[(.*?)\]", re.DOTALL | re.MULTILINE)
 _NONE = re.compile(_PREFIX + r"'(.+?)' does not depend on any axioms", re.MULTILINE)
 _LINE_COMMENT = re.compile(r"--[^\n]*")
 _BLOCK_COMMENT = re.compile(r"/-.*?-/", re.DOTALL)

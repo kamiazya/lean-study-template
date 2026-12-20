@@ -1,12 +1,13 @@
 """Tests for check_axioms.py on sample Lean outputs (no Lean needed)."""
 
+import itertools
 import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check_axioms import evaluate, parse_output, requested_names  # noqa: E402
+from check_axioms import check, evaluate, parse_output, requested_names  # noqa: E402
 
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
@@ -107,6 +108,101 @@ class Evaluate(unittest.TestCase):
         out = "'Study.a' does not depend on any axioms\n"
         ok, report = evaluate(src, out, 0, ALLOWED)
         self.assertTrue(ok, report)
+
+
+# (name, Lean's answer for it, axioms). Mixes the `FILE:LINE:COL: info:` prefix,
+# names with `'` and dots, a wrapped list, and theorems with and without axioms.
+MIXED = [
+    ("Study.a", "axioms.lean:3:0: info: 'Study.a' does not depend on any axioms\n", []),
+    ("Study.b", "'Study.b' does not depend on any axioms\n", []),
+    ("Study.f'", "axioms.lean:5:0: info: 'Study.f'' depends on axioms: [propext]\n", ["propext"]),
+    (
+        "Study.Nat.g''",
+        "'Study.Nat.g''' depends on axioms: [propext,\n  Classical.choice,\n  Quot.sound]\n",
+        ["propext", "Classical.choice", "Quot.sound"],
+    ),
+    ("Study.bad", "axioms.lean:7:0: info: 'Study.bad' depends on axioms: [sorryAx]\n", ["sorryAx"]),
+]
+GOOD = [m for m in MIXED if m[0] != "Study.bad"]
+
+
+def _source(items):
+    return "import Study\n" + "".join(f"#print axioms {name}\n" for name, _, _ in items)
+
+
+class Order(unittest.TestCase):
+    """The answer must not depend on the order of the theorems."""
+
+    def test_parse_every_order(self):
+        expected = {name: axioms for name, _, axioms in MIXED}
+        for order in itertools.permutations(MIXED):
+            out = "".join(text for _, text, _ in order)
+            with self.subTest(order=[name for name, _, _ in order]):
+                self.assertEqual(parse_output(out), expected)
+
+    def test_pass_every_order(self):
+        for order in itertools.permutations(GOOD):
+            out = "".join(text for _, text, _ in order)
+            with self.subTest(order=[name for name, _, _ in order]):
+                ok, report = evaluate(_source(order), out, 0, ALLOWED)
+                self.assertTrue(ok, report)
+
+    def test_fail_names_only_the_bad_theorem_in_every_order(self):
+        for order in itertools.permutations(MIXED):
+            out = "".join(text for _, text, _ in order)
+            with self.subTest(order=[name for name, _, _ in order]):
+                ok, report = evaluate(_source(order), out, 0, ALLOWED)
+                self.assertFalse(ok)
+                self.assertIn("error: disallowed axioms in: Study.bad\n", report + "\n")
+                self.assertNotIn("no answer from Lean for", report)
+
+    def test_no_axioms_then_axioms(self):
+        out = (
+            "axioms.lean:2:0: info: 'Study.a' does not depend on any axioms\n"
+            "axioms.lean:3:0: info: 'Study.b' depends on axioms: [propext]\n"
+        )
+        self.assertEqual(parse_output(out), {"Study.a": [], "Study.b": ["propext"]})
+
+
+class Attribution(unittest.TestCase):
+    """A missing or misread answer is reported, never borrowed from another theorem."""
+
+    def test_missing_theorem_detected_in_every_order(self):
+        for dropped in MIXED:
+            rest = [m for m in MIXED if m is not dropped]
+            for order in itertools.permutations(rest):
+                out = "".join(text for _, text, _ in order)
+                with self.subTest(dropped=dropped[0], order=[name for name, _, _ in order]):
+                    rows = check([name for name, _, _ in MIXED], parse_output(out), ALLOWED)
+                    got = {r.name: r.axioms for r in rows}
+                    expected = {name: axioms for name, _, axioms in rest}
+                    expected[dropped[0]] = None
+                    self.assertEqual(got, expected)
+                    ok, report = evaluate(_source(MIXED), out, 0, ALLOWED)
+                    self.assertFalse(ok)
+                    self.assertIn("error: no answer from Lean for: " + dropped[0], report)
+
+    def test_sorry_answer_stays_with_its_theorem(self):
+        out = (
+            "'Study.a' does not depend on any axioms\n"
+            "'Study.bad' depends on axioms: [sorryAx]\n"
+        )
+        rows = check(["Study.a", "Study.bad"], parse_output(out), ALLOWED)
+        self.assertEqual([(r.name, r.axioms, r.ok) for r in rows],
+                         [("Study.a", [], True), ("Study.bad", ["sorryAx"], False)])
+
+    def test_short_name_with_two_full_names_is_missing(self):
+        out = (
+            "'X.foo' does not depend on any axioms\n"
+            "'Y.foo' depends on axioms: [sorryAx]\n"
+        )
+        rows = check(["foo"], parse_output(out), ALLOWED)
+        self.assertIsNone(rows[0].axioms)
+
+    def test_short_name_is_not_a_partial_component(self):
+        out = "'X.foobar' does not depend on any axioms\n"
+        rows = check(["bar"], parse_output(out), ALLOWED)
+        self.assertIsNone(rows[0].axioms)
 
 
 if __name__ == "__main__":
